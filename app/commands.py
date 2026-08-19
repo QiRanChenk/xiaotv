@@ -82,6 +82,12 @@ _BILI_WATCH = re.compile(
     re.IGNORECASE,
 )
 
+# 兜底：“我想看XXX/我要看XXX/想看XXX”且不含电影/电视剧 → B站
+# （小爱音箱自带资源都是音频，“看”的需求一律去B站）
+_WATCH = re.compile(
+    r"(?:我想看|我要看|我想?看|想看|给我看|帮我看)\s*(?:一个|一部|一下|个|部|下)?\s*(?P<kw>.+?)$"
+)
+
 _MOVIE = re.compile(
     r"(?:搜索|搜一下|搜|我想看|我要看|想看|帮我找|找|播放|放)\s*(?:一部|一个|个|一下|部)?\s*"
     r"电影\s*[:：]?\s*(?P<kw>.+?)$"
@@ -110,8 +116,8 @@ _EP_WITH_KW = re.compile(
     r"(?:电视剧|连续剧|剧集|电视连续剧)\s*[:：]?\s*(?P<kw>.+?)\s*第\s*" + _EP_NUM + r"\s*集"
 )
 
-# 仅集数：第十二集 / 放第三集 / 第五集
-_EP_ONLY = re.compile(r"^(?:播放|放|看|来)?\s*第\s*" + _EP_NUM + r"\s*集$")
+# 仅集数：第十二集 / 放第三集 / 我想看第五集
+_EP_ONLY = re.compile(r"^(?:播放|放|看|来|我想看|我要看)?\s*第\s*" + _EP_NUM + r"\s*集$")
 
 # 上一集/下一集
 _NEXT_EP = re.compile(r"^(?:播放|放|看|来)?\s*(?:下一集|下集)$")
@@ -180,5 +186,12 @@ def parse(text: str) -> Command | None:
         kw = _clean(m.group("kw"))
         if kw:
             return Command(ACT_SERIES, kw)
+
+    # 兜底：不带电影/电视剧的“我想看XXX”一律按 B站处理
+    m = _WATCH.search(q)
+    if m:
+        kw = _clean(m.group("kw"))
+        if kw and "电影" not in kw and "电视剧" not in kw:
+            return Command(ACT_BILIBILI, kw)
 
     return None

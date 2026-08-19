@@ -39,7 +39,7 @@
 # docker-compose.yml
 services:
   xiaotv:
-    image: ghcr.io/GITHUB_USERNAME/xiaotv:latest
+    image: ghcr.io/QiRanChenk/xiaotv:latest
     container_name: xiaotv
     network_mode: host          # DLNA/SSDP 组播发现必须 host 网络
     volumes:
@@ -56,7 +56,7 @@ docker compose up -d
 ### 方式二：自行构建
 
 ```bash
-git clone https://github.com/GITHUB_USERNAME/xiaotv.git
+git clone https://github.com/QiRanChenk/xiaotv.git
 cd xiaotv
 docker compose up -d --build
 ```
