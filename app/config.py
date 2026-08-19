@@ -18,7 +18,7 @@ DEFAULT_CONFIG: dict = {
     "tv_name": "",          # 仅展示用
     "lan_ip": "",           # 本机(NAS)局域网 IP；留空自动探测
     "poll_interval": 3,     # 语音轮询间隔（秒）
-    "port": 8090,           # Web/代理端口（host 网络模式）
+    "port": 23744,          # Web/代理端口（host 网络模式）
 }
 
 _lock = threading.Lock()

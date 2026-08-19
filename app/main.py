@@ -207,7 +207,7 @@ def main():
     uvicorn.run(
         "app.main:app",
         host="0.0.0.0",
-        port=int(cfg.get("port") or 8090),
+        port=int(cfg.get("port") or 23744),
         log_level="info",
     )
 

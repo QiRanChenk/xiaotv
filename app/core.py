@@ -237,7 +237,7 @@ class CoreService:
 
     def _media_base(self) -> str:
         ip = self.cfg.get("lan_ip") or detect_lan_ip()
-        port = int(self.cfg.get("port") or 8090)
+        port = int(self.cfg.get("port") or 23744)
         return f"http://{ip}:{port}"
 
     async def _resolve_tv(self) -> dict:

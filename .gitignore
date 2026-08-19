@@ -15,3 +15,8 @@ __pycache__/
 
 # 系统
 .DS_Store
+
+# gh CLI 本地凭据与缓存（含 OAuth token，切勿提交）
+.gh-config/
+.gh-home/
+.gh-cache/
