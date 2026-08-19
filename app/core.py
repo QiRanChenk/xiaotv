@@ -279,11 +279,62 @@ class CoreService:
         self.last_action = f"B站搜索: {keyword}"
         self._ctx = None
         self._cancel_position_tracker()
-        result = await self.bili.search_first_playable(keyword)
-        media = proxy._proxy_url(self._media_base() + "/", result["url"])
-        name = await self._cast(media, result["title"], dlna.MIME_MP4)
-        self.last_action = f"已投屏B站视频《{result['title']}》到 {name}"
-        await self._tts(f"正在为你投屏{result['title']}")
+        results = await self.bili.search(keyword, limit=10)
+        if not results:
+            raise RuntimeError(f"B站没有搜到「{keyword}」相关视频")
+        first = results[0]
+        # 展开为播放列表：合集/分P 用全集，单集视频用搜索结果列表
+        try:
+            kind, items = await self.bili.get_playlist(first["bvid"], results)
+        except Exception as e:  # noqa: BLE001
+            log.warning("展开播放列表失败（%s），退化为单集", e)
+            kind, items = "single", [{"bvid": first["bvid"], "cid": 0, "title": first["title"]}]
+        self._ctx = {
+            "type": "bilibili",
+            "kind": kind,
+            "query": keyword,
+            "items": items,
+            "index": -1,
+        }
+        if not await self._cast_bili_next():
+            self._ctx = None
+            raise RuntimeError("B站视频解析全部失败")
+        if kind in ("season", "pages") and len(items) > 1:
+            await self._tts(f"共{len(items)}集，看完会自动连播，也可以说下一集")
+
+    async def _cast_bili_next(self, delta: int = 1) -> bool:
+        """投放 B站播放列表中当前位置 +delta 的条目，失败自动顺延。返回是否成功。"""
+        ctx = self._ctx
+        if not ctx or ctx["type"] != "bilibili":
+            return False
+        items = ctx["items"]
+        n = len(items)
+        start = ctx["index"]
+        for i in range(1, n + 1):
+            idx = start + i * delta
+            if idx < 0 or idx >= n:
+                return False
+            item = items[idx]
+            try:
+                url, page_title = await self.bili.resolve(item["bvid"], item.get("cid") or 0)
+            except Exception as e:  # noqa: BLE001
+                log.warning("解析 %s 失败: %s，顺延", item["bvid"], e)
+                continue
+            title = item["title"] or page_title or item["bvid"]
+            media = proxy._proxy_url(self._media_base() + "/", url)
+            try:
+                name = await self._cast(media, title, dlna.MIME_MP4)
+            except Exception as e:  # noqa: BLE001
+                log.warning("投屏 %s 失败: %s，顺延", item["bvid"], e)
+                continue
+            ctx["index"] = idx
+            ctx["cast_ts"] = time.time()
+            ep = f"（第{idx + 1}/{n}集）" if n > 1 else ""
+            self.last_action = f"已投屏B站《{title}》到 {name}{ep}"
+            await self._tts(f"正在播放{title}{ep}")
+            self._start_position_tracker()
+            return True
+        return False
 
     # ---------- 播放状态持久化（断点续播） ----------
 
@@ -331,7 +382,7 @@ class CoreService:
         except Exception:  # noqa: BLE001
             return None
 
-    # ---------- 播放进度跟踪（断点） ----------
+    # ---------- 播放进度跟踪 + 自动连播 ----------
 
     def _cancel_position_tracker(self) -> None:
         task = self._pos_task
@@ -341,24 +392,62 @@ class CoreService:
 
     def _start_position_tracker(self) -> None:
         self._cancel_position_tracker()
-        self._pos_task = asyncio.create_task(self._track_position())
+        self._pos_task = asyncio.create_task(self._watch_playback())
 
-    async def _track_position(self) -> None:
-        """播放中每 20 秒记录一次播放进度（断点续播用）。"""
+    async def _watch_playback(self) -> None:
+        """播放监视器（每 10 秒）：
+        - MoonTV：记录播放进度（断点续播）
+        - 检测播完 → 自动连播下一条（B站列表 / 电视剧下一集）
+        """
+        last_pos = 0
+        had_progress = False
         try:
             while True:
-                await asyncio.sleep(20)
+                await asyncio.sleep(10)
                 ctx = self._ctx
-                if not ctx or ctx["type"] != "moontv":
+                if not ctx:
                     return
+                # 投放后 25 秒宽限期（电视起播较慢）
+                if time.time() - ctx.get("cast_ts", 0) < 25:
+                    continue
                 try:
                     tv = await self._resolve_tv()
-                    pos, _dur = await dlna.get_position(tv["location"])
-                    if pos > 0:
-                        ctx["position"] = pos
-                        self._save_play_state()
+                    state = await dlna.get_transport_state(tv["location"])
+                    pos, dur = await dlna.get_position(tv["location"])
                 except Exception:  # noqa: BLE001
-                    pass
+                    continue
+
+                if ctx["type"] == "moontv" and pos > 0:
+                    ctx["position"] = pos
+                    self._save_play_state()
+
+                # 播完判定
+                ended = False
+                if dur > 0 and pos >= dur - 5:
+                    ended = True
+                elif state in ("STOPPED", "NO_MEDIA_PRESENT") and had_progress and pos <= last_pos:
+                    ended = True
+                had_progress = had_progress or pos > 0
+                last_pos = pos
+                if not ended:
+                    continue
+
+                log.info("检测到播完（state=%s pos=%s/%s），自动连播", state, pos, dur)
+                had_progress = False
+                last_pos = 0
+                if ctx["type"] == "bilibili":
+                    if ctx["index"] + 1 < len(ctx["items"]):
+                        await self._cast_bili_next(1)
+                    else:
+                        await self._tts("播放列表已全部播完")
+                        return
+                elif ctx["type"] == "moontv":
+                    c = ctx["candidates"][ctx["index"]]
+                    if ctx["episode_index"] + 1 < c["episode_count"]:
+                        await self._jump_episode(ctx["episode_index"] + 2)
+                    else:
+                        await self._tts("已经是最后一集了")
+                        return
         except asyncio.CancelledError:
             pass
 
@@ -436,6 +525,7 @@ class CoreService:
             ctx["index"] = idx
             ctx["episode_index"] = ep_idx
             ctx["position"] = 0
+            ctx["cast_ts"] = time.time()
             self._save_play_state()
             self._start_position_tracker()
             ep = f"第{ep_idx + 1}集，" if c["episode_count"] > 1 else ""
@@ -472,10 +562,21 @@ class CoreService:
             await self._tts("所有播放源都不可用，请稍后再试")
 
     async def _jump_episode(self, episode: int) -> None:
-        """「第五集」：当前剧集跳到指定集。"""
+        """「第五集」：当前内容跳到指定集（支持电视剧与B站播放列表）。"""
         ctx = self._ctx
-        if not ctx or ctx["type"] != "moontv" or ctx["index"] < 0:
-            await self._tts("当前没有在播的电视剧，请先说出片名和集数")
+        if not ctx or ctx["index"] < 0:
+            await self._tts("当前没有在播的内容，请先说出片名和集数")
+            return
+        if ctx["type"] == "bilibili":
+            n = len(ctx["items"])
+            if episode > n:
+                await self._tts(f"一共只有{n}集，没有第{episode}集")
+                return
+            if episode == ctx["index"] + 1:
+                await self._tts(f"已经在播第{episode}集了")
+                return
+            ctx["index"] = episode - 2  # _cast_bili_next 会 +1
+            await self._cast_bili_next(1)
             return
         c = ctx["candidates"][ctx["index"]]
         total = c["episode_count"]
@@ -492,16 +593,28 @@ class CoreService:
         media = proxy._proxy_url(self._media_base() + "/", url)
         name = await self._cast(media, c["title"], dlna.MIME_HLS)
         ctx["position"] = 0
+        ctx["cast_ts"] = time.time()
         self._save_play_state()
         self._start_position_tracker()
         self.last_action = f"已投屏《{c['title']}》第{episode}集到 {name}"
         await self._tts(f"好的，正在播放{c['title']}第{episode}集")
 
     async def _shift_episode(self, delta: int) -> None:
-        """「下一集/上一集」。"""
+        """「下一集/上一集」（支持电视剧与B站播放列表）。"""
         ctx = self._ctx
-        if not ctx or ctx["type"] != "moontv" or ctx["index"] < 0:
-            await self._tts("当前没有在播的电视剧")
+        if not ctx or ctx["index"] < 0:
+            await self._tts("当前没有在播的内容")
+            return
+        if ctx["type"] == "bilibili":
+            n = len(ctx["items"])
+            target = ctx["index"] + delta
+            if target < 0:
+                await self._tts("已经是第一集了")
+                return
+            if target >= n:
+                await self._tts("已经是最后一集了")
+                return
+            await self._cast_bili_next(delta)
             return
         c = ctx["candidates"][ctx["index"]]
         target = ctx["episode_index"] + 1 + delta  # 1-based
@@ -587,6 +700,7 @@ class CoreService:
                 log.info("断点 Seek 失败（电视可能不支持）: %s", e)
                 position = 0
         self._ctx["position"] = position
+        self._ctx["cast_ts"] = time.time()
         self._save_play_state()
         self._start_position_tracker()
         self.last_action = f"已续播《{title}》{ep}到 {name}{seek_note}"
@@ -608,6 +722,18 @@ class CoreService:
                 "episode": ctx["episode_index"] + 1,
                 "episode_count": c["episode_count"],
                 "position": ctx.get("position", 0),
+            }
+        elif ctx and ctx["type"] == "bilibili" and ctx["index"] >= 0:
+            item = ctx["items"][ctx["index"]]
+            playing = {
+                "title": item["title"],
+                "source": "B站",
+                "index": ctx["index"] + 1,
+                "total": len(ctx["items"]),
+                "latency": None,
+                "episode": ctx["index"] + 1,
+                "episode_count": len(ctx["items"]),
+                "position": 0,
             }
         return {
             "state": self.state,

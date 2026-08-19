@@ -150,6 +150,75 @@ class BilibiliClient:
             raise RuntimeError("视频无分P信息")
         return int(pages[0]["cid"]), d.get("title") or bvid
 
+    async def get_playlist(self, bvid: str, search_fallback: list[dict] | None = None) -> tuple[str, list[dict]]:
+        """把一个搜索结果展开成播放列表。
+
+        返回 (列表类型, [{bvid, cid, title}])：
+        - "season" 合集（up主建的合集，各集 bvid 不同）
+        - "pages"  多分P视频（同 bvid 不同 cid）
+        - "search" 普通单集视频 → 用搜索结果列表作为播放列表
+        """
+        session = await self._ensure_session()
+        async with session.get(
+            "https://api.bilibili.com/x/web-interface/view",
+            params={"bvid": bvid},
+        ) as r:
+            data = await r.json(content_type=None)
+        if data.get("code") != 0:
+            raise RuntimeError(f"获取视频信息失败: {data.get('message')}")
+        d = data["data"]
+
+        # 合集优先
+        season = d.get("ugc_season") or {}
+        sections = season.get("sections") or []
+        episodes = sections[0].get("episodes", []) if sections else []
+        if len(episodes) > 1:
+            items = [
+                {
+                    "bvid": ep.get("bvid") or bvid,
+                    "cid": int(ep.get("cid") or 0),
+                    "title": ep.get("title") or d.get("title") or "",
+                }
+                for ep in episodes
+                if ep.get("bvid") and ep.get("cid")
+            ]
+            if len(items) > 1:
+                log.info("命中合集《%s》共 %d 集", season.get("title") or d.get("title"), len(items))
+                return "season", items
+
+        # 多分P
+        pages = d.get("pages") or []
+        if len(pages) > 1:
+            items = [
+                {
+                    "bvid": bvid,
+                    "cid": int(p["cid"]),
+                    "title": f"{d.get('title', '')} P{p.get('page', i + 1)}"
+                    + (f" {p['part']}" if p.get("part") else ""),
+                }
+                for i, p in enumerate(pages)
+            ]
+            log.info("多分P视频《%s》共 %d 集", d.get("title"), len(items))
+            return "pages", items
+
+        # 单集 → 用搜索列表
+        if search_fallback:
+            items = [
+                {"bvid": it["bvid"], "cid": 0, "title": it["title"]}
+                for it in search_fallback
+                if it.get("bvid")
+            ]
+            log.info("单集视频，使用搜索列表（%d 条）作为播放列表", len(items))
+            return "search", items
+        return "single", [{"bvid": bvid, "cid": int(pages[0]["cid"]), "title": d.get("title") or bvid}]
+
+    async def resolve(self, bvid: str, cid: int = 0) -> tuple[str, str]:
+        """解析 (bvid, cid) 的 mp4 直链，返回 (url, 页面标题)。"""
+        if not cid:
+            cid, title = await self.get_cid(bvid)
+            return await self.playurl(bvid, cid), title
+        return await self.playurl(bvid, cid), ""
+
     async def playurl(self, bvid: str, cid: int) -> str:
         """解析 mp4 直链（platform=html5 免登录，清晰度以返回为准）。"""
         session = await self._ensure_session()
