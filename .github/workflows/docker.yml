@@ -7,7 +7,8 @@ on:
   workflow_dispatch:
 
 env:
-  IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/xiaotv
+  # GHCR 仓库名必须全小写；GitHub 用户名可能含大写，用 ${VAR,,} 转小写
+  IMAGE_NAME: ghcr.io/qiranchenk/xiaotv
 
 jobs:
   build:
@@ -28,6 +29,10 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve image name
+        run: |
+          echo "IMAGE_NAME=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/xiaotv" >> "$GITHUB_ENV"
 
       - name: Extract tags
         id: meta
