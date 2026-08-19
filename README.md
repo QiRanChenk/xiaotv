@@ -39,7 +39,7 @@
 # docker-compose.yml
 services:
   xiaotv:
-    image: ghcr.io/QiRanChenk/xiaotv:latest
+    image: ghcr.io/qiranchenk/xiaotv:latest
     container_name: xiaotv
     network_mode: host          # DLNA/SSDP 组播发现必须 host 网络
     volumes:
