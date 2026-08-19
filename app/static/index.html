@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>XiaoTV 控制台</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>📺 XiaoTV</h1>
+    <span id="stateBadge" class="badge">加载中…</span>
+  </header>
+
+  <main>
+    <!-- 状态 -->
+    <section class="card">
+      <h2>运行状态</h2>
+      <div class="kv"><span>状态</span><b id="stateText">-</b></div>
+      <div class="kv"><span>最近识别语音</span><b id="lastQuestion">-</b></div>
+      <div class="kv"><span>最近动作</span><b id="lastAction">-</b></div>
+      <div class="kv"><span>当前电视</span><b id="tvName">自动发现</b></div>
+      <div class="kv"><span>当前播放</span><b id="playing">-</b></div>
+    </section>
+
+    <!-- 小米账号 -->
+    <section class="card">
+      <h2>① 小爱音箱（小米账号）</h2>
+      <label>小米账号<input id="mi_user" placeholder="手机号 / 邮箱 / 小米ID"></label>
+      <label>小米密码<input id="mi_pass" type="password" placeholder="密码"></label>
+      <div class="row">
+        <button id="btnDevices" class="btn">登录并获取音箱列表</button>
+      </div>
+      <label>音箱设备
+        <select id="mi_did"><option value="">— 请先获取音箱列表 —</option></select>
+      </label>
+      <p class="tip" id="miTip">语音指令通过小米云端对话记录识别，与 xiaomusic 同方案。如登录失败并触发风控，请先在米家 App 完成验证。</p>
+    </section>
+
+    <!-- MoonTV -->
+    <section class="card">
+      <h2>② MoonTV / LunaTV</h2>
+      <label>访问地址<input id="moontv_url" placeholder="http://192.168.1.10:3000"></label>
+      <label>用户名（数据库模式才需要）<input id="moontv_user" placeholder="可留空"></label>
+      <label>访问密码<input id="moontv_pass" type="password" placeholder="PASSWORD"></label>
+      <div class="row">
+        <button id="btnMoonTest" class="btn">测试连接</button>
+        <span id="moonTestResult"></span>
+      </div>
+    </section>
+
+    <!-- 电视 -->
+    <section class="card">
+      <h2>③ 电视（DLNA）</h2>
+      <div class="row">
+        <button id="btnScan" class="btn">扫描局域网电视</button>
+        <span id="scanResult"></span>
+      </div>
+      <label>投屏目标
+        <select id="tv_location"><option value="">自动（局域网第一台电视）</option></select>
+      </label>
+      <div class="row">
+        <button id="btnStopTv" class="btn btn-danger">停止当前播放</button>
+      </div>
+    </section>
+
+    <!-- 高级 -->
+    <section class="card">
+      <h2>高级</h2>
+      <label>NAS 局域网 IP（留空自动探测，当前探测值：<span id="detectedIp">-</span>）
+        <input id="lan_ip" placeholder="192.168.x.x">
+      </label>
+      <label>语音轮询间隔（秒）<input id="poll_interval" type="number" min="2" max="30" value="3"></label>
+    </section>
+
+    <div class="row save-row">
+      <button id="btnSave" class="btn btn-primary">💾 保存配置并重启服务</button>
+      <span id="saveResult"></span>
+    </div>
+
+    <!-- 指令测试 -->
+    <section class="card">
+      <h2>指令解析测试</h2>
+      <div class="row">
+        <input id="parseText" class="grow" placeholder="例如：帮我在B站上搜索猫和老鼠">
+        <button id="btnParse" class="btn">测试</button>
+      </div>
+      <p id="parseResult" class="tip"></p>
+      <p class="tip">
+        支持的指令：<br>
+        · 小爱同学，帮我在B站上搜索 <b>XXX</b><br>
+        · 小爱同学，帮我搜索电视剧 <b>XXX</b> / 我想看电视剧 <b>XXX</b><br>
+        · 小爱同学，帮我搜索电影 <b>XXX</b> / 我想看电影 <b>XXX</b><br>
+        · 小爱同学，停止投屏
+      </p>
+    </section>
+
+    <!-- 日志 -->
+    <section class="card">
+      <h2>运行日志</h2>
+      <pre id="logs" class="logs">加载中…</pre>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

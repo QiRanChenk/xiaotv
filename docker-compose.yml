@@ -1,0 +1,14 @@
+services:
+  xiaotv:
+    build: .
+    image: xiaotv:latest
+    container_name: xiaotv
+    # DLNA/SSDP 组播发现必须使用 host 网络
+    network_mode: host
+    volumes:
+      - ./data:/data
+      # 代码目录挂载：改代码后 docker restart xiaotv 即生效，无需重新构建
+      - ./app:/app/app
+    environment:
+      - PORT=23744
+    restart: unless-stopped
