@@ -46,9 +46,10 @@ async function refreshLogs() {
 // ---------- 配置 ----------
 async function loadConfig() {
   const cfg = await api("/api/config");
-  for (const k of ["mi_user", "mi_pass", "mi_did", "moontv_url", "moontv_user", "moontv_pass", "lan_ip", "poll_interval"]) {
+  for (const k of ["mi_user", "mi_pass", "mi_did", "moontv_url", "moontv_user", "moontv_pass", "lan_ip", "poll_interval", "tv_offline_interval"]) {
     if ($(k)) $(k).value = cfg[k] ?? "";
   }
+  $("tv_offline_skip").checked = cfg.tv_offline_skip !== 0 && cfg.tv_offline_skip !== "0";
   $("detectedIp").textContent = cfg.detected_lan_ip || "-";
   if (cfg.tv_location) {
     const sel = $("tv_location");
@@ -73,6 +74,8 @@ async function saveConfig() {
     tv_name: $("tv_location").selectedOptions[0]?.textContent || "",
     lan_ip: $("lan_ip").value.trim(),
     poll_interval: parseInt($("poll_interval").value) || 3,
+    tv_offline_skip: $("tv_offline_skip").checked ? 1 : 0,
+    tv_offline_interval: parseInt($("tv_offline_interval").value) || 15,
   };
   $("btnSave").disabled = true;
   $("saveResult").textContent = "保存中…";

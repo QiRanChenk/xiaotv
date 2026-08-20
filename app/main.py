@@ -57,6 +57,8 @@ class ConfigIn(BaseModel):
     tv_name: str = ""
     lan_ip: str = ""
     poll_interval: int = 3
+    tv_offline_skip: int = 1
+    tv_offline_interval: int = 15
 
 
 class MiDevicesIn(BaseModel):

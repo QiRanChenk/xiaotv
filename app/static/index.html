@@ -71,6 +71,11 @@
         <input id="lan_ip" placeholder="192.168.x.x">
       </label>
       <label>语音轮询间隔（秒）<input id="poll_interval" type="number" min="2" max="30" value="3"></label>
+      <label class="checkbox-row">
+        <input id="tv_offline_skip" type="checkbox" checked>
+        电视不在线时暂停查询小爱记录（推荐，避免持续请求小米接口）
+      </label>
+      <label>离线重探测间隔（秒）<input id="tv_offline_interval" type="number" min="5" max="300" value="15"></label>
     </section>
 
     <div class="row save-row">

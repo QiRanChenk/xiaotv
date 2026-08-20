@@ -34,6 +34,7 @@ class CoreService:
         self._seen_ids: set[str] = set()  # 已处理记录的 requestId（去重）
         self._tv_cache: dict | None = None
         self._tv_cache_ts = 0.0
+        self._tv_offline_since = 0.0    # 电视离线起始时间（0 = 在线/未检测）
         self._ctx: dict | None = None   # 当前播放上下文（换源/换集/续播用）
         self._pos_task: asyncio.Task | None = None  # 播放进度跟踪任务
 
@@ -130,10 +131,30 @@ class CoreService:
 
         self._last_ts = int(time.time() * 1000)  # 不处理启动前的历史记录
         interval = max(int(cfg.get("poll_interval") or 3), 2)
+        skip_offline = bool(int(cfg.get("tv_offline_skip", 1) or 0))
+        offline_interval = max(int(cfg.get("tv_offline_interval") or 15), 5)
 
         while not self._stop_event.is_set():
+            wait = interval
             try:
-                await self._poll_once()
+                if skip_offline and not await self._tv_online():
+                    # 电视没开机/不在线：跳过小米云端轮询，避免长时间请求小米接口
+                    if not self._tv_offline_since:
+                        self._tv_offline_since = time.time()
+                        log.info("电视不在线，暂停查询小爱对话记录（每 %d 秒本地探测一次）",
+                                 offline_interval)
+                    self.state = "running"
+                    self.state_detail = "电视不在线，已暂停查询（电视开机后自动恢复）"
+                    wait = offline_interval
+                else:
+                    if self._tv_offline_since:
+                        # 恢复在线：离线期间积压的历史指令不再补执行
+                        mins = int((time.time() - self._tv_offline_since) / 60)
+                        log.info("电视恢复在线（离线约 %d 分钟），忽略离线期间的指令，继续监听", mins)
+                        self._last_ts = int(time.time() * 1000)
+                        self._tv_offline_since = 0
+                        self.state_detail = "语音监听中"
+                    await self._poll_once()
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001
@@ -151,7 +172,7 @@ class CoreService:
                     self.state = "running"
                     self.state_detail = "语音监听中"
             try:
-                await asyncio.wait_for(self._stop_event.wait(), timeout=interval)
+                await asyncio.wait_for(self._stop_event.wait(), timeout=wait)
             except asyncio.TimeoutError:
                 pass
 
@@ -239,6 +260,25 @@ class CoreService:
         ip = self.cfg.get("lan_ip") or detect_lan_ip()
         port = int(self.cfg.get("port") or 23744)
         return f"http://{ip}:{port}"
+
+    async def _tv_online(self) -> bool:
+        """投屏电视是否在线（纯局域网探测，不消耗小米云端接口）。
+
+        - 固定电视：短超时拉取其 description URL
+        - 自动模式：先探测缓存的电视，不在线则做一次短 SSDP 发现
+        """
+        loc = self.cfg.get("tv_location")
+        if loc:
+            return await dlna.is_online(loc)
+        if self._tv_cache and await dlna.is_online(self._tv_cache["location"]):
+            return True
+        devices = await dlna.discover(timeout=2, with_names=False)
+        if not devices:
+            self._tv_cache = None
+            return False
+        self._tv_cache = devices[0]
+        self._tv_cache_ts = time.time()
+        return True
 
     async def _resolve_tv(self) -> dict:
         if self.cfg.get("tv_location"):

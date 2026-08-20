@@ -75,6 +75,24 @@ async def discover(timeout: int = 6, with_names: bool = True) -> list[dict]:
     return devices
 
 
+async def is_online(location: str, timeout: float = 2.5) -> bool:
+    """快速探测 DLNA 设备是否在线（短超时拉取设备描述 XML）。
+
+    电视/盒子关机后其 description URL 不可达，可用它来决定是否跳过
+    耗时的云端轮询。纯局域网请求，开销极小。
+    """
+    import aiohttp
+
+    try:
+        to = aiohttp.ClientTimeout(total=timeout, connect=timeout)
+        async with aiohttp.ClientSession(timeout=to) as session:
+            async with session.get(location) as resp:
+                # 设备有 HTTP 响应即视为在线（个别设备返回 4xx/5xx 也算在线）
+                return resp.status < 600
+    except Exception:  # noqa: BLE001
+        return False
+
+
 async def _get_avt(location: str):
     device = await _factory.async_create_device(location)
     if not device.has_service(AVT_SERVICE):

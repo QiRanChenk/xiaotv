@@ -56,3 +56,5 @@ input:focus, select:focus { border-color: var(--accent); }
   color: #9fb0cc;
 }
 #scanResult, #moonTestResult, #saveResult { font-size: 13px; color: var(--muted); }
+.checkbox-row { display: flex; align-items: center; gap: 8px; }
+.checkbox-row input[type="checkbox"] { width: auto; margin: 0; }
