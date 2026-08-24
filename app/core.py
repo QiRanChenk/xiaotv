@@ -80,7 +80,7 @@ class CoreService:
         self.mi = xiaomi.XiaomiClient(self.data_dir)
         self.state = "logging_in"
 
-        # 登录重试（指数退避，上限 10 分钟）
+        # 登录重试（指数退避，上限 10 分钟；触发安全验证时固定 3 分钟一次）
         backoff = 10
         while not self._stop_event.is_set():
             try:
@@ -88,18 +88,29 @@ class CoreService:
                 if result.ok:
                     break
                 if result.need_verify:
+                    # 验证链接是一次性 context，每次登录尝试都会作废旧链接。
+                    # 放慢重试节奏（3 分钟），给用户留出完成验证的时间，
+                    # 否则链接几秒就失效，永远无法完成验证。
                     self.state_detail = f"需要安全验证：{result.verify_url}"
+                    log.warning(
+                        "小米要求安全验证，请在 10 分钟内打开链接完成验证（验证后自动恢复）: %s",
+                        result.verify_url,
+                    )
+                    wait = 600
                 else:
                     self.state_detail = f"小米登录失败：{result.error}，{backoff} 秒后重试"
+                    wait = backoff
+                    backoff = min(backoff * 2, 600)
             except Exception:  # noqa: BLE001
                 log.exception("登录异常")
                 self.state_detail = "登录异常，稍后重试"
+                wait = backoff
+                backoff = min(backoff * 2, 600)
             self.state = "error"
             try:
-                await asyncio.wait_for(self._stop_event.wait(), timeout=backoff)
+                await asyncio.wait_for(self._stop_event.wait(), timeout=wait)
             except asyncio.TimeoutError:
                 pass
-            backoff = min(backoff * 2, 600)
         if self._stop_event.is_set():
             return
 
@@ -161,12 +172,10 @@ class CoreService:
                 log.exception("轮询异常: %s", e)
                 self.state = "error"
                 self.state_detail = f"轮询异常: {e}"
-                # 登录态过期 → 自动重登
+                # 登录态过期 → 自动重登（带冷却，避免高频打登录接口触发风控）
                 if self.mi and not self.mi.logged_in:
                     log.info("尝试重新登录小米账号")
-                    result = await self.mi.login(cfg["mi_user"], cfg["mi_pass"])
-                    if not result.ok:
-                        log.error("重新登录失败: %s", result.error)
+                    await self.mi.auto_relogin(cfg["mi_user"], cfg["mi_pass"])
                 await asyncio.sleep(5)
                 if self.state == "error":
                     self.state = "running"

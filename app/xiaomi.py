@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import os
+import time
 
 import aiohttp
 from miservice import MiAccount, MiNAService
@@ -56,6 +57,7 @@ class XiaomiClient:
         self.hardware = ""       # 当前音箱型号（云端接口需要）
         self.miot_did = ""       # 当前音箱的 MIoT DID
         self._alt: dict[str, tuple] = {}  # sid → (session, account)，非 micoapi 的独立会话
+        self._next_auto_login = 0.0  # 自动重登冷却截止时间（time.monotonic）
 
     @property
     def token_path(self) -> str:
@@ -88,9 +90,8 @@ class XiaomiClient:
                 if not relogin or client._cred is None:
                     raise
                 log.info("请求鉴权失效，走自定义流程重新登录 sid=%s", sid)
-                result = await client.login(client._cred[0], client._cred[1], sid=sid)
-                if not result.ok:
-                    raise RuntimeError(f"重新登录失败: {result.error}")
+                if not await client.auto_relogin(client._cred[0], client._cred[1], sid=sid):
+                    raise RuntimeError("重新登录失败或冷却中（详见上一条日志）")
                 # 重新登录后 account 可能已重建，用新 account 重发（不再重登）
                 new_account = client.account if sid == MI_SID else client._alt[sid][1]
                 return await new_account.mi_request(sid_, url, data, headers, relogin=False)
@@ -145,6 +146,9 @@ class XiaomiClient:
             assert account is not None
             if not account.token:
                 account.token = {"deviceId": get_random(16).upper()}
+                # 立即落盘：风控验证与 deviceId 绑定，若重启后换了新 deviceId，
+                # 用户刚完成的验证就作废了（会一直循环要求验证）
+                self._save_token(account)
             try:
                 resp = {}
                 for attempt in range(3):
@@ -209,9 +213,18 @@ class XiaomiClient:
                         {k: v for k, v in resp.items()
                          if k in ("code", "result", "desc", "description")},
                     )
+                    if account.token.get("passToken"):
+                        # 带着旧 passToken 请求时小米可能直接返回缺
+                        # nonce/ssecurity 的“紧凑响应”；清掉它强制下一步走
+                        # 完整的密码认证（serviceLoginAuth2）
+                        log.info("清除旧 passToken，强制完整密码认证后重试")
+                        account.token = {"deviceId": account.token["deviceId"]}
                     await asyncio.sleep(2)
                 else:
-                    return LoginResult(error="登录响应不完整，请稍后重试")
+                    return LoginResult(
+                        error="登录响应不完整，账号可能被小米风控：请在浏览器登录 "
+                              "account.xiaomi.com 完成安全验证后重试"
+                    )
 
                 # 换取 serviceToken
                 account.token["userId"] = resp["userId"]
@@ -236,6 +249,22 @@ class XiaomiClient:
         if self.logged_in and self.account and self.account.token:
             return True
         return (await self.login(user, password)).ok
+
+    async def auto_relogin(self, user: str, password: str, sid: str = MI_SID) -> bool:
+        """自动重登（60 秒冷却）。
+
+        轮询故障时每轮都会触发重登，高频打小米登录接口会被风控，
+        让“登录响应不完整”雪上加霜；失败后在冷却期内直接拒绝。
+        """
+        if time.monotonic() < self._next_auto_login:
+            log.info("自动重登冷却中，跳过（60 秒一次）")
+            return False
+        result = await self.login(user, password, sid=sid)
+        if not result.ok:
+            self._next_auto_login = time.monotonic() + 60
+            log.error("自动重登失败: %s（60 秒后重试）", result.error)
+            return False
+        return True
 
     async def devices(self) -> list[dict]:
         """返回音箱设备列表: [{deviceID, name, hardware, ...}]"""
@@ -316,10 +345,21 @@ class XiaomiClient:
             f"&requestId=app_ios_{get_random(13).lower()}"
         )
         async with self.session.get(url, cookies=cookies, headers=headers) as r:
-            result = await r.json(content_type=None)
+            status = r.status
+            raw = await r.text()
+        try:
+            result = json.loads(raw)
+        except ValueError:
+            # 登录态失效时该接口常返回空 body 或 HTML 拦截页（旧代码直接
+            # r.json() 抛 JSONDecodeError，掩盖了真实的鉴权问题）
+            self.logged_in = False
+            raise RuntimeError(
+                f"云端对话记录返回非 JSON（HTTP {status}，{len(raw)} 字节），"
+                "按登录态失效处理"
+            )
         if result.get("code") != 0:
             msg = str(result.get("message") or "")
-            if r.status == 401 or "auth" in msg.lower():
+            if status in (401, 403) or "auth" in msg.lower():
                 self.logged_in = False
                 raise RuntimeError("小米登录态已过期，需要重新登录")
             raise RuntimeError(f"云端对话记录获取失败: {result}")
